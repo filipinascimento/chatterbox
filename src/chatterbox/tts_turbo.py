@@ -5,7 +5,6 @@ from pathlib import Path
 
 import librosa
 import torch
-import perth
 import pyloudnorm as ln
 
 from safetensors.torch import load_file
@@ -119,6 +118,7 @@ class ChatterboxTurboTTS:
         tokenizer: EnTokenizer,
         device: str,
         conds: Conditionals = None,
+        watermark: bool = False,
     ):
         self.sr = S3GEN_SR  # sample rate of synthesized audio
         self.t3 = t3
@@ -127,10 +127,19 @@ class ChatterboxTurboTTS:
         self.tokenizer = tokenizer
         self.device = device
         self.conds = conds
-        self.watermarker = perth.PerthImplicitWatermarker()
+        self.watermarker = None
+        if watermark:
+            try:
+                import perth  # type: ignore
+            except ImportError as exc:
+                raise ImportError(
+                    "Watermarking is enabled but the 'resemble-perth' package is not installed. "
+                    "Install it or disable watermarking."
+                ) from exc
+            self.watermarker = perth.PerthImplicitWatermarker()
 
     @classmethod
-    def from_local(cls, ckpt_dir, device) -> 'ChatterboxTurboTTS':
+    def from_local(cls, ckpt_dir, device, watermark: bool = False) -> 'ChatterboxTurboTTS':
         ckpt_dir = Path(ckpt_dir)
 
         # Always load to CPU first for non-CUDA devices to handle CUDA-saved models
@@ -174,16 +183,17 @@ class ChatterboxTurboTTS:
             tokenizer.pad_token = tokenizer.eos_token
         if len(tokenizer) != 50276:
             print(f"WARNING: Tokenizer len {len(tokenizer)} != 50276")
+            logger.warning(f"Tokenizer len {len(tokenizer)} != 50276")
 
         conds = None
         builtin_voice = ckpt_dir / "conds.pt"
         if builtin_voice.exists():
             conds = Conditionals.load(builtin_voice, map_location=map_location).to(device)
 
-        return cls(t3, s3gen, ve, tokenizer, device, conds=conds)
+        return cls(t3, s3gen, ve, tokenizer, device, conds=conds, watermark=watermark)
 
     @classmethod
-    def from_pretrained(cls, device) -> 'ChatterboxTurboTTS':
+    def from_pretrained(cls, device, watermark: bool = False) -> 'ChatterboxTurboTTS':
         # Check if MPS is available on macOS
         if device == "mps" and not torch.backends.mps.is_available():
             if not torch.backends.mps.is_built():
@@ -194,12 +204,12 @@ class ChatterboxTurboTTS:
 
         local_path = snapshot_download(
             repo_id=REPO_ID,
-            token=os.getenv("HF_TOKEN") or True,
+            token=os.getenv("HF_TOKEN"),
             # Optional: Filter to download only what you need
             allow_patterns=["*.safetensors", "*.json", "*.txt", "*.pt", "*.model"]
         )
 
-        return cls.from_local(local_path, device)
+        return cls.from_local(local_path, device, watermark=watermark)
 
     def norm_loudness(self, wav, sr, target_lufs=-27):
         try:
@@ -211,6 +221,7 @@ class ChatterboxTurboTTS:
                 wav = wav * gain_linear
         except Exception as e:
             print(f"Warning: Error in norm_loudness, skipping: {e}")
+            logger.warning(f"Error in norm_loudness, skipping: {e}")
 
         return wav
 
@@ -292,5 +303,6 @@ class ChatterboxTurboTTS:
             n_cfm_timesteps=2,
         )
         wav = wav.squeeze(0).detach().cpu().numpy()
-        watermarked_wav = self.watermarker.apply_watermark(wav, sample_rate=self.sr)
-        return torch.from_numpy(watermarked_wav).unsqueeze(0)
+        if self.watermarker is not None:
+            wav = self.watermarker.apply_watermark(wav, sample_rate=self.sr)
+        return torch.from_numpy(wav).unsqueeze(0)
