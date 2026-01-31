@@ -2,7 +2,6 @@ from pathlib import Path
 
 import librosa
 import torch
-import perth
 from huggingface_hub import hf_hub_download
 from safetensors.torch import load_file
 
@@ -22,11 +21,21 @@ class ChatterboxVC:
         s3gen: S3Gen,
         device: str,
         ref_dict: dict=None,
+        watermark: bool = False,
     ):
         self.sr = S3GEN_SR
         self.s3gen = s3gen
         self.device = device
-        self.watermarker = perth.PerthImplicitWatermarker()
+        self.watermarker = None
+        if watermark:
+            try:
+                import perth  # type: ignore
+            except ImportError as exc:
+                raise ImportError(
+                    "Watermarking is enabled but the 'resemble-perth' package is not installed. "
+                    "Install it or disable watermarking."
+                ) from exc
+            self.watermarker = perth.PerthImplicitWatermarker()
         if ref_dict is None:
             self.ref_dict = None
         else:
@@ -36,7 +45,7 @@ class ChatterboxVC:
             }
 
     @classmethod
-    def from_local(cls, ckpt_dir, device) -> 'ChatterboxVC':
+    def from_local(cls, ckpt_dir, device, watermark: bool = False) -> 'ChatterboxVC':
         ckpt_dir = Path(ckpt_dir)
         
         # Always load to CPU first for non-CUDA devices to handle CUDA-saved models
@@ -59,10 +68,10 @@ class ChatterboxVC:
         )
         s3gen.to(device).eval()
 
-        return cls(s3gen, device, ref_dict=ref_dict)
+        return cls(s3gen, device, ref_dict=ref_dict, watermark=watermark)
 
     @classmethod
-    def from_pretrained(cls, device) -> 'ChatterboxVC':
+    def from_pretrained(cls, device, watermark: bool = False) -> 'ChatterboxVC':
         # Check device availability and fallback if needed
         if device == "cuda" and not torch.cuda.is_available():
             print("CUDA is not available. Falling back to CPU.")
@@ -76,7 +85,7 @@ class ChatterboxVC:
         for fpath in ["s3gen.safetensors", "conds.pt"]:
             local_path = hf_hub_download(repo_id=REPO_ID, filename=fpath)
 
-        return cls.from_local(Path(local_path).parent, device)
+        return cls.from_local(Path(local_path).parent, device, watermark=watermark)
 
     def set_target_voice(self, wav_fpath):
         ## Load reference wav
@@ -105,5 +114,6 @@ class ChatterboxVC:
                 ref_dict=self.ref_dict,
             )
             wav = wav.squeeze(0).detach().cpu().numpy()
-            watermarked_wav = self.watermarker.apply_watermark(wav, sample_rate=self.sr)
-        return torch.from_numpy(watermarked_wav).unsqueeze(0)
+            if self.watermarker is not None:
+                wav = self.watermarker.apply_watermark(wav, sample_rate=self.sr)
+        return torch.from_numpy(wav).unsqueeze(0)

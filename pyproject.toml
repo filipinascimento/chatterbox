@@ -17,7 +17,7 @@ dependencies = [
     "transformers",
     "peft",
     "diffusers",
-    "resemble-perth",
+    "setuptools<81",
     "conformer",
     "safetensors",
     "spacy-pkuseg",
@@ -25,6 +25,11 @@ dependencies = [
     "gradio",
     "pyloudnorm",
     "omegaconf"
+]
+
+[project.optional-dependencies]
+watermark = [
+    "resemble-perth"
 ]
 
 [project.urls]
